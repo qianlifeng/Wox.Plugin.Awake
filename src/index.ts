@@ -1,7 +1,7 @@
-import { ChildProcess, spawn } from "child_process"
+import { ChildProcess, execFile, spawn } from "child_process"
 import { randomUUID } from "crypto"
 import { ActionContext, Context, Plugin, PluginInitParams, PublicAPI, Query, Result, ResultAction } from "@wox-launcher/wox-plugin"
-import { AwakeRequest, AwakeSession, buildLaunchPlan, detectPlatform, formatCountdown, formatTime, parseDurationInput, resolveBackend } from "./awake"
+import { AwakeRequest, AwakeSession, buildLaunchPlan, buildScreenOffPlan, detectPlatform, formatCountdown, formatElapsed, formatTime, parseDurationInput, resolveBackend } from "./awake"
 
 const MRU_KIND_CONTEXT_KEY = "kind"
 const MRU_STATUS_CONTEXT_VALUE = "status"
@@ -15,15 +15,12 @@ const IDLE_ICON = {
 }
 
 let api: PublicAPI
-let apiContext: Context | null = null
+let statusContext: Context | null = null
 let awakeProcess: ChildProcess | null = null
 let awakeSession: AwakeSession | null = null
 let awakeRunId = 0
 let countdownTimer: NodeJS.Timeout | null = null
 let currentStatusResultId: string | null = null
-let currentSettings = {
-  keepDisplayAwake: false
-}
 
 function currentIcon(): typeof ACTIVE_ICON {
   return awakeSession === null ? IDLE_ICON : ACTIVE_ICON
@@ -31,20 +28,6 @@ function currentIcon(): typeof ACTIVE_ICON {
 
 function isStatusMRUContext(contextData: Record<string, string> | undefined): boolean {
   return contextData?.[MRU_KIND_CONTEXT_KEY] === MRU_STATUS_CONTEXT_VALUE
-}
-
-function boolFromSetting(value: string, defaultValue: boolean): boolean {
-  const normalized = value.trim().toLowerCase()
-  if (!normalized) {
-    return defaultValue
-  }
-
-  return normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on"
-}
-
-async function getKeepDisplayAwake(ctx: Context): Promise<boolean> {
-  const raw = await api.GetSetting(ctx, "keepDisplayAwake")
-  return boolFromSetting(raw, false)
 }
 
 async function t(ctx: Context, key: string, vars: Record<string, string> = {}): Promise<string> {
@@ -124,30 +107,26 @@ async function buildStatusTails(ctx: Context, session: AwakeSession | null, now:
 
   if (session.endsAt === null) {
     return [
-      { Type: "text", Text: await t(ctx, "status_active_short") },
+      { Type: "text", Text: await t(ctx, "elapsed_time", { duration: formatElapsed(session.startedAt, now) }) },
       { Type: "text", Text: await t(ctx, "until_stopped_short") }
     ]
   }
 
   return [
-    { Type: "text", Text: await t(ctx, "status_active_short") },
+    { Type: "text", Text: await t(ctx, "elapsed_time", { duration: formatElapsed(session.startedAt, now) }) },
     { Type: "text", Text: formatCountdown(session.endsAt, now) }
   ]
 }
 
 async function formatSessionSummary(ctx: Context, session: AwakeSession): Promise<string> {
-  const displayText = session.keepDisplayAwake && session.supportsDisplayAwake ? await t(ctx, "display_awake") : await t(ctx, "display_may_sleep")
-
   if (session.endsAt === null) {
     return t(ctx, "session_summary_indefinite", {
-      startedAt: formatTime(session.startedAt),
-      display: displayText
+      startedAt: formatTime(session.startedAt)
     })
   }
 
   return t(ctx, "session_summary_timed", {
-    endsAt: formatTime(session.endsAt),
-    display: displayText
+    endsAt: formatTime(session.endsAt)
   })
 }
 
@@ -207,9 +186,7 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
     backend: plan.backend,
     platform,
     startedAt,
-    endsAt: request.durationMs === null ? null : startedAt + request.durationMs,
-    keepDisplayAwake: request.keepDisplayAwake,
-    supportsDisplayAwake: plan.supportsDisplayAwake
+    endsAt: request.durationMs === null ? null : startedAt + request.durationMs
   }
 
   child.once("error", async error => {
@@ -230,8 +207,8 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
     awakeSession = null
     stopCountdownTimer()
     await safeLog(ctx, "Info", `Awake session exited with code=${String(code)} signal=${String(signal)}`)
-    if (apiContext !== null && currentStatusResultId !== null) {
-      await updateResult(apiContext, currentStatusResultId)
+    if (statusContext !== null && currentStatusResultId !== null) {
+      await updateResult(statusContext, currentStatusResultId)
     }
   })
 
@@ -240,7 +217,6 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
 }
 
 async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPlatform()), resultId: string): Promise<Result> {
-  currentStatusResultId = resultId
   const unavailable = awakeSession === null && !backend.available
   const actions: ResultAction[] = []
   const statusMRUContext = {
@@ -258,8 +234,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
           await runStart(
             innerCtx,
             {
-              durationMs: null,
-              keepDisplayAwake: currentSettings.keepDisplayAwake
+              durationMs: null
             },
             actionContext.ResultId
           )
@@ -273,8 +248,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
           await runStart(
             innerCtx,
             {
-              durationMs: null,
-              keepDisplayAwake: currentSettings.keepDisplayAwake
+              durationMs: null
             },
             actionContext.ResultId
           )
@@ -298,8 +272,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
           await runStart(
             innerCtx,
             {
-              durationMs: null,
-              keepDisplayAwake: currentSettings.keepDisplayAwake
+              durationMs: null
             },
             actionContext.ResultId
           )
@@ -310,6 +283,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
 
   return {
     Id: resultId,
+    Score: 100,
     Title: awakeSession === null ? await t(ctx, "title_idle") : await t(ctx, "title_active"),
     SubTitle: unavailable ? await backendUnavailableMessage(ctx) : awakeSession === null ? await t(ctx, "subtitle_idle") : await formatSessionSummary(ctx, awakeSession),
     Icon: currentIcon(),
@@ -320,13 +294,13 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
 
 function restartCountdownTimer(): void {
   stopCountdownTimer()
-  if (awakeSession === null || awakeSession.endsAt === null || apiContext === null || currentStatusResultId === null) {
+  if (awakeSession === null || statusContext === null || currentStatusResultId === null) {
     return
   }
 
   countdownTimer = setInterval(() => {
-    if (apiContext !== null && currentStatusResultId !== null) {
-      void updateResult(apiContext, currentStatusResultId)
+    if (statusContext !== null && currentStatusResultId !== null) {
+      void updateResult(statusContext, currentStatusResultId)
     }
   }, 1000)
 }
@@ -341,13 +315,11 @@ async function runStart(ctx: Context, request: AwakeRequest, resultId: string): 
   try {
     const session = await startAwakeSession(ctx, request)
     currentStatusResultId = resultId
+    statusContext = ctx
     restartCountdownTimer()
 
     const durationText = session.endsAt === null ? await t(ctx, "until_you_stop_it") : await formatLocalizedDuration(ctx, session.endsAt - session.startedAt)
-    let notification = await t(ctx, "notify_started", { duration: durationText })
-    if (request.keepDisplayAwake && !session.supportsDisplayAwake) {
-      notification = `${notification} ${await t(ctx, "notify_display_not_supported")}`
-    }
+    const notification = await t(ctx, "notify_started", { duration: durationText })
 
     await api.Notify(ctx, notification)
     await updateResult(ctx, resultId)
@@ -360,25 +332,56 @@ async function runStart(ctx: Context, request: AwakeRequest, resultId: string): 
 
 async function runStop(ctx: Context, resultId: string): Promise<void> {
   currentStatusResultId = resultId
+  statusContext = ctx
   const stopped = await cleanupAwakeProcess(ctx)
   await api.Notify(ctx, stopped ? await t(ctx, "notify_stopped") : await t(ctx, "notify_already_idle"))
   await updateResult(ctx, resultId)
 }
 
-async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
-  currentSettings = {
-    keepDisplayAwake: await getKeepDisplayAwake(ctx)
+async function buildScreenOffResult(ctx: Context): Promise<Result> {
+  return {
+    Id: randomUUID(),
+    Title: await t(ctx, "screen_off_title"),
+    SubTitle: await t(ctx, "screen_off_subtitle"),
+    Icon: IDLE_ICON,
+    Actions: [
+      {
+        Name: await t(ctx, "action_screen_off"),
+        IsDefault: true,
+        PreventHideAfterAction: true,
+        Action: async (innerCtx: Context) => {
+          const plan = buildScreenOffPlan(detectPlatform(), process.env)
+          if (plan === null) {
+            await api.Notify(innerCtx, await t(innerCtx, "notify_screen_off_unsupported"))
+            return
+          }
+          await api.HideApp(innerCtx)
+          // Let the activation key be released before turning off the display.
+          await new Promise(resolve => setTimeout(resolve, 1000))
+          execFile(plan.command, plan.args, { windowsHide: true }, async error => {
+            if (error) {
+              await safeLog(innerCtx, "Error", `Failed to turn off screen: ${error.message}`)
+              await api.Notify(innerCtx, await t(innerCtx, "notify_screen_off_failed"))
+            }
+          })
+        }
+      }
+    ]
   }
+}
 
+async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
   const command = (query.Command || "").trim().toLowerCase()
   const search = query.Search.trim().toLowerCase()
   const parsedDuration = parseDurationInput(search)
   const backend = resolveBackend(detectPlatform())
   const resultId = randomUUID()
   let result: Result
+  let isStatusResult = false
 
   if (!search && !command) {
     result = await buildStatusResult(ctx, backend, resultId)
+    isStatusResult = true
   } else if (command === "off" || command === "stop" || search === "off" || search === "stop") {
     result = {
       Id: resultId,
@@ -416,8 +419,7 @@ async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
             await runStart(
               innerCtx,
               {
-                durationMs: null,
-                keepDisplayAwake: currentSettings.keepDisplayAwake
+                durationMs: null
               },
               actionContext.ResultId
             )
@@ -441,8 +443,7 @@ async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
             await runStart(
               innerCtx,
               {
-                durationMs,
-                keepDisplayAwake: currentSettings.keepDisplayAwake
+                durationMs
               },
               actionContext.ResultId
             )
@@ -465,8 +466,7 @@ async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
             await runStart(
               innerCtx,
               {
-                durationMs: parsedDuration.durationMs,
-                keepDisplayAwake: currentSettings.keepDisplayAwake
+                durationMs: parsedDuration.durationMs
               },
               actionContext.ResultId
             )
@@ -476,16 +476,33 @@ async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
     }
   } else {
     result = await buildStatusResult(ctx, backend, resultId)
+    isStatusResult = true
   }
 
-  restartCountdownTimer()
+  if ((!search && !command) || (!command && ["screen", "display", "屏幕", "关闭屏幕"].includes(search))) {
+    const screenResult = await buildScreenOffResult(ctx)
+    if (search) {
+      stopCountdownTimer()
+      return [screenResult]
+    }
+    currentStatusResultId = resultId
+    statusContext = ctx
+    restartCountdownTimer()
+    return [result, screenResult]
+  }
+  if (isStatusResult) {
+    currentStatusResultId = resultId
+    statusContext = ctx
+    restartCountdownTimer()
+  } else {
+    stopCountdownTimer()
+  }
   return [result]
 }
 
 export const plugin: Plugin = {
   init: async (ctx: Context, initParams: PluginInitParams) => {
     api = initParams.API
-    apiContext = ctx
     await api.OnUnload(ctx, async unloadCtx => {
       await cleanupAwakeProcess(unloadCtx)
     })
@@ -494,11 +511,10 @@ export const plugin: Plugin = {
         return null
       }
 
-      currentSettings = {
-        keepDisplayAwake: await getKeepDisplayAwake(restoreCtx)
-      }
       const resultId = randomUUID()
       const result = await buildStatusResult(restoreCtx, resolveBackend(detectPlatform()), resultId)
+      currentStatusResultId = resultId
+      statusContext = restoreCtx
       restartCountdownTimer()
       return result
     })

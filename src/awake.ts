@@ -10,7 +10,6 @@ export interface ParsedDuration {
 
 export interface AwakeRequest {
   durationMs: number | null
-  keepDisplayAwake: boolean
 }
 
 export interface BackendResolution {
@@ -18,14 +17,12 @@ export interface BackendResolution {
   backend?: AwakeBackend
   command?: string
   reason?: string
-  supportsDisplayAwake: boolean
 }
 
 export interface LaunchPlan {
   backend: AwakeBackend
   command: string
   args: string[]
-  supportsDisplayAwake: boolean
 }
 
 export interface AwakeSession {
@@ -33,8 +30,6 @@ export interface AwakeSession {
   platform: Platform
   startedAt: number
   endsAt: number | null
-  keepDisplayAwake: boolean
-  supportsDisplayAwake: boolean
 }
 
 const MINUTE_MS = 60 * 1000
@@ -64,16 +59,14 @@ export function resolveBackend(platform: Platform, nodePlatform: string = proces
     if (!commandExists("caffeinate", nodePlatform)) {
       return {
         available: false,
-        reason: "caffeinate is not available on this macOS system.",
-        supportsDisplayAwake: true
+        reason: "caffeinate is not available on this macOS system."
       }
     }
 
     return {
       available: true,
       backend: "caffeinate",
-      command: "caffeinate",
-      supportsDisplayAwake: true
+      command: "caffeinate"
     }
   }
 
@@ -82,8 +75,7 @@ export function resolveBackend(platform: Platform, nodePlatform: string = proces
       return {
         available: true,
         backend: "powershell",
-        command: "powershell.exe",
-        supportsDisplayAwake: true
+        command: "powershell.exe"
       }
     }
 
@@ -91,32 +83,49 @@ export function resolveBackend(platform: Platform, nodePlatform: string = proces
       return {
         available: true,
         backend: "powershell",
-        command: "pwsh.exe",
-        supportsDisplayAwake: true
+        command: "pwsh.exe"
       }
     }
 
     return {
       available: false,
-      reason: "PowerShell is required on Windows to keep the system awake.",
-      supportsDisplayAwake: true
+      reason: "PowerShell is required on Windows to keep the system awake."
     }
   }
 
   if (!commandExists("systemd-inhibit", nodePlatform)) {
     return {
       available: false,
-      reason: "systemd-inhibit is required on Linux to block suspend and idle sleep.",
-      supportsDisplayAwake: false
+      reason: "systemd-inhibit is required on Linux to block suspend and idle sleep."
     }
   }
 
   return {
     available: true,
     backend: "systemd-inhibit",
-    command: "systemd-inhibit",
-    supportsDisplayAwake: false
+    command: "systemd-inhibit"
   }
+}
+
+export function buildScreenOffPlan(platform: Platform, env: NodeJS.ProcessEnv, windowsBackend?: BackendResolution): { command: string; args: string[] } | null {
+  if (platform === "darwin") {
+    return { command: "pmset", args: ["displaysleepnow"] }
+  }
+  if (platform === "windows") {
+    const backend = windowsBackend || resolveBackend(platform)
+    if (!backend.available || !backend.command) return null
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      'Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class ScreenNative { [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam); [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr hWnd); }\'',
+      "$window = [ScreenNative]::CreateWindowEx(0, 'Button', '', 0, 0, 0, 0, 0, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)",
+      "if ($window -eq [IntPtr]::Zero) { throw 'Unable to create display control window.' }",
+      "try { [ScreenNative]::SendMessage($window, 0x0112, [IntPtr]0xf170, [IntPtr]2) | Out-Null } finally { [ScreenNative]::DestroyWindow($window) | Out-Null }"
+    ].join("; ")
+    return { command: backend.command, args: ["-NoProfile", "-NonInteractive", "-Command", script] }
+  }
+  if (env.HYPRLAND_INSTANCE_SIGNATURE) return { command: "omarchy-brightness-display", args: ["off"] }
+  if (env.XDG_SESSION_TYPE?.toLowerCase() === "wayland" || env.WAYLAND_DISPLAY || !env.DISPLAY) return null
+  return { command: "xset", args: ["dpms", "force", "off"] }
 }
 
 export function buildLaunchPlan(platform: Platform, request: AwakeRequest, parentPid: number, resolvedBackend?: BackendResolution): LaunchPlan {
@@ -130,17 +139,13 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
 
   if (backend.backend === "caffeinate") {
     const args = ["-i", "-w", String(parentPid)]
-    if (request.keepDisplayAwake) {
-      args.splice(1, 0, "-d")
-    }
     if (durationSeconds > 0) {
       args.splice(args.length - 2, 0, "-t", String(durationSeconds))
     }
     return {
       backend: backend.backend,
       command: backend.command,
-      args,
-      supportsDisplayAwake: backend.supportsDisplayAwake
+      args
     }
   }
 
@@ -148,13 +153,10 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
     const script = [
       `$parentPid = ${normalizedParentPid}`,
       `$durationSeconds = ${durationSeconds}`,
-      `$keepDisplay = ${request.keepDisplayAwake ? "$true" : "$false"}`,
       "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AwakeNative { [DllImport(\"kernel32.dll\", SetLastError=true)] public static extern uint SetThreadExecutionState(uint esFlags); }'",
       "$ES_CONTINUOUS = [uint32]2147483648",
       "$ES_SYSTEM_REQUIRED = [uint32]1",
-      "$ES_DISPLAY_REQUIRED = [uint32]2",
       "$flags = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED",
-      "if ($keepDisplay) { $flags = $flags -bor $ES_DISPLAY_REQUIRED }",
       "$startedAt = Get-Date",
       "try {",
       "  while ($true) {",
@@ -171,8 +173,7 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
     return {
       backend: backend.backend,
       command: backend.command,
-      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-      supportsDisplayAwake: backend.supportsDisplayAwake
+      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
     }
   }
 
@@ -189,13 +190,12 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
     "  fi",
     "  sleep 15",
     "done"
-  ].join("; ")
+  ].join("\n")
 
   return {
     backend: backend.backend,
     command: backend.command,
-    args: ["--why", "Keep system awake from Wox.Plugin.Awake", "--mode", "block", "--what", "idle:sleep", "sh", "-c", script, "sh", String(parentPid), String(durationSeconds)],
-    supportsDisplayAwake: backend.supportsDisplayAwake
+    args: ["--why", "Keep system awake from Wox.Plugin.Awake", "--mode", "block", "--what", "idle:sleep", "sh", "-c", script, "sh", String(parentPid), String(durationSeconds)]
   }
 }
 
@@ -280,7 +280,14 @@ export function formatRemaining(endsAt: number, now: number = Date.now()): strin
 }
 
 export function formatCountdown(endsAt: number, now: number = Date.now()): string {
-  const totalSeconds = Math.max(0, Math.ceil((endsAt - now) / 1000))
+  return formatClock(Math.max(0, Math.ceil((endsAt - now) / 1000)))
+}
+
+export function formatElapsed(startedAt: number, now: number = Date.now()): string {
+  return formatClock(Math.max(0, Math.floor((now - startedAt) / 1000)))
+}
+
+function formatClock(totalSeconds: number): string {
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
