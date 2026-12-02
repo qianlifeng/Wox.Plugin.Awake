@@ -138,10 +138,11 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
   const normalizedParentPid = Math.max(0, Math.trunc(parentPid))
 
   if (backend.backend === "caffeinate") {
-    const args = ["-i", "-w", String(parentPid)]
+    const args = ["-i", "-d"]
     if (durationSeconds > 0) {
-      args.splice(args.length - 2, 0, "-t", String(durationSeconds))
+      args.push("-t", String(durationSeconds))
     }
+    args.push("-w", String(parentPid))
     return {
       backend: backend.backend,
       command: backend.command,
@@ -156,13 +157,14 @@ export function buildLaunchPlan(platform: Platform, request: AwakeRequest, paren
       "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class AwakeNative { [DllImport(\"kernel32.dll\", SetLastError=true)] public static extern uint SetThreadExecutionState(uint esFlags); }'",
       "$ES_CONTINUOUS = [uint32]2147483648",
       "$ES_SYSTEM_REQUIRED = [uint32]1",
-      "$flags = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED",
+      "$ES_DISPLAY_REQUIRED = [uint32]2",
+      "$flags = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED",
       "$startedAt = Get-Date",
       "try {",
+      "  [AwakeNative]::SetThreadExecutionState($flags) | Out-Null",
       "  while ($true) {",
       "    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }",
       "    if ($durationSeconds -gt 0 -and ((Get-Date) -ge $startedAt.AddSeconds($durationSeconds))) { break }",
-      "    [AwakeNative]::SetThreadExecutionState($flags) | Out-Null",
       "    Start-Sleep -Seconds 15",
       "  }",
       "} finally {",

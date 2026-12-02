@@ -46,6 +46,14 @@ test("query returns status result", async () => {
   expect(searchResults.map(result => result.Title)).toEqual(["screen_off_title"])
 })
 
+test.each([
+  { durationMs: null, args: ["-i", "-d", "-w", "4321"] },
+  { durationMs: 90_000, args: ["-i", "-d", "-t", "90", "-w", "4321"] }
+])("macOS keeps the system and display awake for the session ($durationMs)", ({ durationMs, args }) => {
+  const plan = buildLaunchPlan("darwin", { durationMs }, 4321, { available: true, backend: "caffeinate", command: "caffeinate" })
+  expect(plan.args).toEqual(args)
+})
+
 test("windows launch plan inlines powershell parameters", () => {
   const plan = buildLaunchPlan(
     "windows",
@@ -67,7 +75,8 @@ test("windows launch plan inlines powershell parameters", () => {
   expect(plan.args[5]).toContain("$durationSeconds = 90")
   expect(plan.args[5]).toContain("$ES_CONTINUOUS = [uint32]2147483648")
   expect(plan.args[5]).toContain("$ES_SYSTEM_REQUIRED = [uint32]1")
-  expect(plan.args[5]).not.toContain("$ES_DISPLAY_REQUIRED")
+  expect(plan.args[5]).toContain("$ES_DISPLAY_REQUIRED = [uint32]2")
+  expect(plan.args[5]).toContain("$flags = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED")
   expect(plan.args[5]).not.toContain("$args[0]")
 })
 

@@ -17,9 +17,9 @@ awake on 2h
 awake off
 ```
 
-`awake` shows the current status and a separate action to turn off the screen. Start an indefinite session from the status result, or specify a duration such as `awake 30m`. Turning off the screen does not start a session; without one, the computer may still sleep according to its power settings.
+`awake` shows the current status. Start an indefinite session from the status result, or specify a duration such as `awake 30m`. On macOS and Windows, both modes keep the computer awake and the screen on while idle. On Linux, screen blanking depends on whether the desktop honors the systemd idle inhibitor.
 
-Turning off the screen is supported on Windows and macOS, on Linux X11 with `xset` and DPMS, and on Omarchy's Hyprland session using `omarchy-brightness-display`. Other Wayland desktops are not currently supported. The action does not start or stop an awake session. On Omarchy, the default Hyprland configuration wakes the displays on keyboard or mouse input.
+Choose **Turn off screen** to switch off the display at any time. An active session continues to keep the computer awake. With Awake idle, the computer follows its usual sleep settings. This action is available on Windows and macOS, on Linux X11 with `xset` and DPMS, and on Omarchy's Hyprland session using `omarchy-brightness-display`. On Omarchy, the default Hyprland configuration wakes the displays on keyboard or mouse input.
 
 # Platform backends
 
