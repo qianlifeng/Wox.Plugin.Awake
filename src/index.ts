@@ -1,10 +1,8 @@
 import { ChildProcess, execFile, spawn } from "child_process"
 import { randomUUID } from "crypto"
-import { ActionContext, Context, Plugin, PluginInitParams, PublicAPI, Query, Result, ResultAction } from "@wox-launcher/wox-plugin"
+import { ActionContext, Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction } from "@wox-launcher/wox-plugin"
 import { AwakeRequest, AwakeSession, buildLaunchPlan, buildScreenOffPlan, detectPlatform, formatCountdown, formatElapsed, formatTime, parseDurationInput, resolveBackend } from "./awake"
 
-const MRU_KIND_CONTEXT_KEY = "kind"
-const MRU_STATUS_CONTEXT_VALUE = "status"
 const ACTIVE_ICON = {
   ImageType: "relative" as const,
   ImageData: "images/app.svg"
@@ -24,10 +22,6 @@ let currentStatusResultId: string | null = null
 
 function currentIcon(): typeof ACTIVE_ICON {
   return awakeSession === null ? IDLE_ICON : ACTIVE_ICON
-}
-
-function isStatusMRUContext(contextData: Record<string, string> | undefined): boolean {
-  return contextData?.[MRU_KIND_CONTEXT_KEY] === MRU_STATUS_CONTEXT_VALUE
 }
 
 async function t(ctx: Context, key: string, vars: Record<string, string> = {}): Promise<string> {
@@ -219,9 +213,6 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
 async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPlatform()), resultId: string): Promise<Result> {
   const unavailable = awakeSession === null && !backend.available
   const actions: ResultAction[] = []
-  const statusMRUContext = {
-    [MRU_KIND_CONTEXT_KEY]: MRU_STATUS_CONTEXT_VALUE
-  }
 
   if (!unavailable) {
     if (awakeSession === null) {
@@ -229,7 +220,6 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
         Name: await t(ctx, "action_start"),
         IsDefault: true,
         PreventHideAfterAction: true,
-        ContextData: statusMRUContext,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStart(
             innerCtx,
@@ -243,7 +233,6 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
       actions.push({
         Name: await t(ctx, "action_start_indefinitely"),
         PreventHideAfterAction: true,
-        ContextData: statusMRUContext,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStart(
             innerCtx,
@@ -259,7 +248,6 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
         Name: await t(ctx, "action_stop"),
         IsDefault: true,
         PreventHideAfterAction: true,
-        ContextData: statusMRUContext,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStop(innerCtx, actionContext.ResultId)
         }
@@ -267,7 +255,6 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
       actions.push({
         Name: await t(ctx, "action_restart"),
         PreventHideAfterAction: true,
-        ContextData: statusMRUContext,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStart(
             innerCtx,
@@ -284,6 +271,11 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
   return {
     Id: resultId,
     Score: 100,
+    IdentityKey: "status",
+    Restore: {
+      Data: { kind: "status" },
+      Dynamic: true
+    },
     Title: awakeSession === null ? await t(ctx, "title_idle") : await t(ctx, "title_active"),
     SubTitle: unavailable ? await backendUnavailableMessage(ctx) : awakeSession === null ? await t(ctx, "subtitle_idle") : await formatSessionSummary(ctx, awakeSession),
     Icon: currentIcon(),
@@ -341,6 +333,11 @@ async function runStop(ctx: Context, resultId: string): Promise<void> {
 async function buildScreenOffResult(ctx: Context): Promise<Result> {
   return {
     Id: randomUUID(),
+    IdentityKey: "command:screen-off",
+    Restore: {
+      Data: { kind: "screen-off" },
+      Dynamic: false
+    },
     Title: await t(ctx, "screen_off_title"),
     SubTitle: await t(ctx, "screen_off_subtitle"),
     Icon: IDLE_ICON,
@@ -370,6 +367,95 @@ async function buildScreenOffResult(ctx: Context): Promise<Result> {
   }
 }
 
+async function buildStopResult(ctx: Context, resultId: string): Promise<Result> {
+  return {
+    Id: resultId,
+    IdentityKey: "command:stop",
+    Restore: {
+      Data: { kind: "stop" },
+      Dynamic: false
+    },
+    Title: await t(ctx, "stop_title"),
+    SubTitle: await t(ctx, "stop_subtitle"),
+    Icon: currentIcon(),
+    Actions: [
+      {
+        Name: await t(ctx, "action_stop"),
+        IsDefault: true,
+        PreventHideAfterAction: true,
+        Action: async (innerCtx: Context, actionContext: ActionContext) => {
+          await runStop(innerCtx, actionContext.ResultId)
+        }
+      }
+    ]
+  }
+}
+
+async function buildToggleResult(ctx: Context, resultId: string): Promise<Result> {
+  return {
+    Id: resultId,
+    IdentityKey: "command:toggle",
+    Restore: {
+      Data: { kind: "toggle" },
+      Dynamic: false
+    },
+    Title: awakeSession === null ? await t(ctx, "toggle_start_title") : await t(ctx, "toggle_stop_title"),
+    SubTitle: awakeSession === null ? await t(ctx, "toggle_start_subtitle") : await t(ctx, "toggle_stop_subtitle"),
+    Icon: currentIcon(),
+    Actions: [
+      {
+        Name: await t(ctx, "action_toggle"),
+        IsDefault: true,
+        PreventHideAfterAction: true,
+        Action: async (innerCtx: Context, actionContext: ActionContext) => {
+          if (awakeSession !== null) {
+            await runStop(innerCtx, actionContext.ResultId)
+            return
+          }
+
+          await runStart(
+            innerCtx,
+            {
+              durationMs: null
+            },
+            actionContext.ResultId
+          )
+        }
+      }
+    ]
+  }
+}
+
+async function buildStartResult(ctx: Context, resultId: string, durationMs: number | null): Promise<Result> {
+  return {
+    Id: resultId,
+    IdentityKey: durationMs === null ? "start:indefinite" : `start:duration:${durationMs}`,
+    Restore: {
+      Data: durationMs === null ? { kind: "start" } : { kind: "start", durationMs: String(durationMs) },
+      Dynamic: false
+    },
+    Title: durationMs === null ? await t(ctx, "start_until_stopped_title") : await t(ctx, "start_for_duration_title", { duration: await formatLocalizedDuration(ctx, durationMs) }),
+    SubTitle: awakeSession === null ? await t(ctx, "start_new_subtitle") : await t(ctx, "start_replace_subtitle"),
+    Icon: currentIcon(),
+    Actions: [
+      {
+        Name: await t(ctx, "action_start"),
+        IsDefault: true,
+        PreventHideAfterAction: true,
+        Action: async (innerCtx: Context, actionContext: ActionContext) => {
+          await runStart(
+            innerCtx,
+            {
+              durationMs
+            },
+            actionContext.ResultId
+          )
+        }
+      }
+    ]
+  }
+}
+
 async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
   const command = (query.Command || "").trim().toLowerCase()
   const search = query.Search.trim().toLowerCase()
@@ -383,97 +469,14 @@ async function buildResults(ctx: Context, query: Query): Promise<Result[]> {
     result = await buildStatusResult(ctx, backend, resultId)
     isStatusResult = true
   } else if (command === "off" || command === "stop" || search === "off" || search === "stop") {
-    result = {
-      Id: resultId,
-      Title: await t(ctx, "stop_title"),
-      SubTitle: await t(ctx, "stop_subtitle"),
-      Icon: currentIcon(),
-      Actions: [
-        {
-          Name: await t(ctx, "action_stop"),
-          IsDefault: true,
-          PreventHideAfterAction: true,
-          Action: async (innerCtx: Context, actionContext: ActionContext) => {
-            await runStop(innerCtx, actionContext.ResultId)
-          }
-        }
-      ]
-    }
+    result = await buildStopResult(ctx, resultId)
   } else if (command === "toggle" || search === "toggle") {
-    result = {
-      Id: resultId,
-      Title: awakeSession === null ? await t(ctx, "toggle_start_title") : await t(ctx, "toggle_stop_title"),
-      SubTitle: awakeSession === null ? await t(ctx, "toggle_start_subtitle") : await t(ctx, "toggle_stop_subtitle"),
-      Icon: currentIcon(),
-      Actions: [
-        {
-          Name: await t(ctx, "action_toggle"),
-          IsDefault: true,
-          PreventHideAfterAction: true,
-          Action: async (innerCtx: Context, actionContext: ActionContext) => {
-            if (awakeSession !== null) {
-              await runStop(innerCtx, actionContext.ResultId)
-              return
-            }
-
-            await runStart(
-              innerCtx,
-              {
-                durationMs: null
-              },
-              actionContext.ResultId
-            )
-          }
-        }
-      ]
-    }
+    result = await buildToggleResult(ctx, resultId)
   } else if (command === "on") {
     const durationMs = parsedDuration === null ? null : parsedDuration.durationMs
-    result = {
-      Id: resultId,
-      Title: durationMs === null ? await t(ctx, "start_until_stopped_title") : await t(ctx, "start_for_duration_title", { duration: await formatLocalizedDuration(ctx, durationMs) }),
-      SubTitle: awakeSession === null ? await t(ctx, "start_new_subtitle") : await t(ctx, "start_replace_subtitle"),
-      Icon: currentIcon(),
-      Actions: [
-        {
-          Name: await t(ctx, "action_start"),
-          IsDefault: true,
-          PreventHideAfterAction: true,
-          Action: async (innerCtx: Context, actionContext: ActionContext) => {
-            await runStart(
-              innerCtx,
-              {
-                durationMs
-              },
-              actionContext.ResultId
-            )
-          }
-        }
-      ]
-    }
+    result = await buildStartResult(ctx, resultId, durationMs)
   } else if (parsedDuration !== null) {
-    result = {
-      Id: resultId,
-      Title: await t(ctx, "start_for_duration_title", { duration: await formatLocalizedDuration(ctx, parsedDuration.durationMs) }),
-      SubTitle: awakeSession === null ? await t(ctx, "start_new_subtitle") : await t(ctx, "start_replace_subtitle"),
-      Icon: currentIcon(),
-      Actions: [
-        {
-          Name: await t(ctx, "action_start"),
-          IsDefault: true,
-          PreventHideAfterAction: true,
-          Action: async (innerCtx: Context, actionContext: ActionContext) => {
-            await runStart(
-              innerCtx,
-              {
-                durationMs: parsedDuration.durationMs
-              },
-              actionContext.ResultId
-            )
-          }
-        }
-      ]
-    }
+    result = await buildStartResult(ctx, resultId, parsedDuration.durationMs)
   } else {
     result = await buildStatusResult(ctx, backend, resultId)
     isStatusResult = true
@@ -506,22 +509,43 @@ export const plugin: Plugin = {
     await api.OnUnload(ctx, async unloadCtx => {
       await cleanupAwakeProcess(unloadCtx)
     })
-    await api.OnMRURestore(ctx, async (restoreCtx, mruData) => {
-      if (!isStatusMRUContext(mruData.ContextData)) {
-        return null
-      }
-
-      const resultId = randomUUID()
-      const result = await buildStatusResult(restoreCtx, resolveBackend(detectPlatform()), resultId)
-      currentStatusResultId = resultId
-      statusContext = restoreCtx
-      restartCountdownTimer()
-      return result
-    })
     await safeLog(ctx, "Info", "Awake plugin initialized")
   },
 
   query: async (ctx: Context, query: Query): Promise<Result[]> => {
     return buildResults(ctx, query)
+  },
+
+  restoreQueryResult: async (ctx: Context, request: RestoreQueryResultRequest): Promise<Result | null> => {
+    const kind = request.Data?.kind
+    if (kind === "status" || (!kind && request.IdentityKey === "status")) {
+      const resultId = randomUUID()
+      const result = await buildStatusResult(ctx, resolveBackend(detectPlatform()), resultId)
+      currentStatusResultId = resultId
+      statusContext = ctx
+      restartCountdownTimer()
+      return result
+    }
+    if (kind === "stop" || (!kind && request.IdentityKey === "command:stop")) {
+      return buildStopResult(ctx, randomUUID())
+    }
+    if (kind === "toggle" || (!kind && request.IdentityKey === "command:toggle")) {
+      return buildToggleResult(ctx, randomUUID())
+    }
+    if (kind === "screen-off" || (!kind && request.IdentityKey === "command:screen-off")) {
+      return buildScreenOffResult(ctx)
+    }
+    if (kind === "start" || (!kind && (request.IdentityKey === "start:indefinite" || request.IdentityKey.startsWith("start:duration:")))) {
+      const rawDuration = request.Data?.durationMs ?? (request.IdentityKey.startsWith("start:duration:") ? request.IdentityKey.slice("start:duration:".length) : undefined)
+      if (rawDuration === undefined || rawDuration === "") {
+        return buildStartResult(ctx, randomUUID(), null)
+      }
+      const durationMs = Number(rawDuration)
+      if (!Number.isFinite(durationMs) || durationMs <= 0) {
+        return null
+      }
+      return buildStartResult(ctx, randomUUID(), durationMs)
+    }
+    return null
   }
 }

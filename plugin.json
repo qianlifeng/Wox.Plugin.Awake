@@ -14,12 +14,6 @@
   "Features": [
     {
       "Name": "ignoreAutoScore"
-    },
-    {
-      "Name": "mru",
-      "Params": {
-        "HashBy": "rawQuery"
-      }
     }
   ],
   "Commands": [

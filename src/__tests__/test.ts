@@ -32,18 +32,71 @@ test("query returns status result", async () => {
       Log: (_: Context, level: "Info" | "Error" | "Debug" | "Warning", message: string) => {
         console.log(level, message)
       },
-      OnMRURestore: async () => {},
       OnUnload: async () => {}
     } as unknown as PublicAPI
   })
   const results = (await plugin.query(ctx, query)) as Result[]
   expect(results.map(result => result.Title)).toEqual(["title_idle", "screen_off_title"])
   expect(results[0].Score).toBeGreaterThan(results[1].Score ?? 0)
+  expect(results[0].IdentityKey).toBe("status")
+  expect(results[0].Restore).toEqual({ Data: { kind: "status" }, Dynamic: true })
+  expect(results[1].IdentityKey).toBe("command:screen-off")
+  expect(results[1].Restore).toEqual({ Data: { kind: "screen-off" }, Dynamic: false })
   const metadata = JSON.parse(readFileSync(join(__dirname, "../../plugin.json"), "utf8"))
   expect(metadata.Features).toContainEqual({ Name: "ignoreAutoScore" })
+  expect(metadata.Features).not.toContainEqual(expect.objectContaining({ Name: "mru" }))
   expect(results[1]?.SubTitle).toBe("screen_off_subtitle")
   const searchResults = (await plugin.query(ctx, { ...query, Search: "screen" })) as Result[]
   expect(searchResults.map(result => result.Title)).toEqual(["screen_off_title"])
+
+  const [stopResult] = (await plugin.query(ctx, { ...query, Command: "off" })) as Result[]
+  expect(stopResult.IdentityKey).toBe("command:stop")
+  expect(stopResult.Restore).toEqual({ Data: { kind: "stop" }, Dynamic: false })
+
+  const [toggleResult] = (await plugin.query(ctx, { ...query, Command: "toggle" })) as Result[]
+  expect(toggleResult.IdentityKey).toBe("command:toggle")
+  expect(toggleResult.Restore).toEqual({ Data: { kind: "toggle" }, Dynamic: false })
+
+  const [indefiniteResult] = (await plugin.query(ctx, { ...query, Command: "on" })) as Result[]
+  expect(indefiniteResult.IdentityKey).toBe("start:indefinite")
+  expect(indefiniteResult.Restore).toEqual({ Data: { kind: "start" }, Dynamic: false })
+
+  const [timedResult] = (await plugin.query(ctx, { ...query, Search: "2h" })) as Result[]
+  expect(timedResult.IdentityKey).toBe("start:duration:7200000")
+  expect(timedResult.Restore).toEqual({ Data: { kind: "start", durationMs: "7200000" }, Dynamic: false })
+
+  const restoredStatus = await plugin.restoreQueryResult?.(ctx, {
+    IdentityKey: "status",
+    Data: { kind: "status" },
+    Title: "",
+    SubTitle: "",
+    Icon: results[0].Icon,
+    Env: query.Env
+  })
+  expect(restoredStatus?.Title).toBe("title_idle")
+  expect(restoredStatus?.Restore).toEqual({ Data: { kind: "status" }, Dynamic: true })
+
+  const restoredTimed = await plugin.restoreQueryResult?.(ctx, {
+    IdentityKey: "start:duration:7200000",
+    Data: { kind: "start", durationMs: "7200000" },
+    Title: "",
+    SubTitle: "",
+    Icon: timedResult.Icon,
+    Env: query.Env
+  })
+  expect(restoredTimed?.IdentityKey).toBe("start:duration:7200000")
+  expect(restoredTimed?.Restore).toEqual({ Data: { kind: "start", durationMs: "7200000" }, Dynamic: false })
+
+  expect(
+    await plugin.restoreQueryResult?.(ctx, {
+      IdentityKey: "unknown",
+      Data: { kind: "unknown" },
+      Title: "",
+      SubTitle: "",
+      Icon: results[0].Icon,
+      Env: query.Env
+    })
+  ).toBeNull()
 })
 
 test.each([
@@ -136,7 +189,6 @@ test.each([
       Notify: async () => {},
       GetUpdatableResult: async (ctx: Context) => (ctx === actionCtx || ctx === nextQueryCtx ? {} : null),
       UpdateResult: updateResult,
-      OnMRURestore: async () => {},
       OnUnload: async () => {}
     } as unknown as PublicAPI
   })
