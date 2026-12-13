@@ -26,3 +26,7 @@ Choose **Turn off screen** to switch off the display at any time. An active sess
 - macOS: `caffeinate`
 - Windows: PowerShell + `SetThreadExecutionState`
 - Linux: `systemd-inhibit`
+
+## Homepage widget
+
+**Awake session** shows whether sleep prevention is active and when a timed session ends. Start an indefinite session or stop the current session from the card. Find it in Wox Settings under **UI → Widgets → Manage widgets**.

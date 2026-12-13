@@ -212,3 +212,36 @@ test.each([
     jest.useRealTimers()
   }
 })
+
+test("widget controls the current session and rejects stale stop actions", async () => {
+  const ctx = {} as Context
+  const child = Object.assign(new EventEmitter(), { killed: false, kill: jest.fn() })
+  jest.mocked(childProcess.spawn).mockImplementationOnce(() => child as unknown as childProcess.ChildProcess)
+  jest.spyOn(awake, "detectPlatform").mockReturnValue("darwin")
+  jest.spyOn(awake, "resolveBackend").mockReturnValue({ available: true, backend: "caffeinate", command: "caffeinate" })
+  jest.spyOn(awake, "buildLaunchPlan").mockReturnValue({ backend: "caffeinate", command: "caffeinate", args: [] })
+  const release = jest.fn().mockResolvedValue({ Success: true })
+  const api = {
+    OnUnload: jest.fn(),
+    Log: jest.fn(),
+    GetTranslation: async (_: Context, key: string) => key,
+    AcquireKeepAlive: async () => ({ Success: true, LeaseID: "session-lease" }),
+    ReleaseKeepAlive: release
+  } as unknown as PublicAPI
+  await plugin.init(ctx, { API: api, PluginDirectory: "" })
+  const request = { WidgetId: "awake-status", InstanceId: "home", Settings: {} }
+  const snapshot = async () => (await plugin.getWidgetSnapshots!(ctx, { Reason: "open", Instances: [request] })).Snapshots[0]
+  const invoke = (ActionId: string) => plugin.runWidgetAction!(ctx, { ...request, ActionId })
+  try {
+    expect((await snapshot()).Actions?.[0].Id).toBe("start")
+    expect(await invoke("start")).toEqual({ Success: true })
+    const active = await snapshot()
+    expect(active.Status?.Title).toBe("i18n:title_active")
+    expect(await invoke("stop/old")).toEqual({ Success: false })
+    expect(await invoke(active.Actions![0].Id)).toEqual({ Success: true })
+    expect(release).toHaveBeenCalledWith(ctx, { LeaseID: "session-lease" })
+    expect((await snapshot()).Status?.Title).toBe("i18n:title_idle")
+  } finally {
+    jest.restoreAllMocks()
+  }
+})

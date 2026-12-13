@@ -4,8 +4,11 @@
   "Name": "i18n:plugin_name",
   "Description": "i18n:plugin_description",
   "Author": "qianlifeng",
-  "Version": "0.1.2",
+  "Version": "0.2.0",
   "MinWoxVersion": "2.5.2",
+  "Lifecycle": {
+    "Mode": "on_demand"
+  },
   "Runtime": "nodejs",
   "Website": "https://github.com/qianlifeng/Wox.Plugin.Awake",
   "Entry": "index.js",
@@ -30,8 +33,17 @@
       "Description": "i18n:command_toggle_desc"
     }
   ],
+  "Widgets": [
+    {
+      "Id": "awake-status",
+      "Name": "i18n:widget_name",
+      "Template": "status",
+      "RefreshIntervalSeconds": 30
+    }
+  ],
   "I18n": {
     "en_US": {
+      "widget_name": "Awake session",
       "plugin_name": "Awake",
       "plugin_description": "Keep your computer awake",
       "command_on_desc": "Start an awake session. Example: awake on 2h",
@@ -83,6 +95,7 @@
       "notify_screen_off_unsupported": "Turning off the screen is not supported in this desktop session."
     },
     "zh_CN": {
+      "widget_name": "防休眠状态",
       "plugin_name": "Awake",
       "plugin_description": "保持电脑唤醒，阻止休眠",
       "command_on_desc": "启动保持唤醒，例如：awake on 2h",

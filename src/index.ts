@@ -12,11 +12,17 @@ const IDLE_ICON = {
   ImageData: "images/light_off.svg"
 }
 
-let api: PublicAPI
+type ResidencyAPI = {
+  AcquireKeepAlive?(ctx: Context, option: { Key: string; Reason: string }): Promise<{ Success: boolean; LeaseID: string; ErrMsg: string }>
+  ReleaseKeepAlive?(ctx: Context, option: { LeaseID: string }): Promise<unknown>
+}
+let api: PublicAPI & ResidencyAPI
 let statusContext: Context | null = null
 let awakeProcess: ChildProcess | null = null
 let awakeSession: AwakeSession | null = null
 let awakeRunId = 0
+let activeLeaseId: string | null = null
+let widgetActionPending = false
 let countdownTimer: NodeJS.Timeout | null = null
 let currentStatusResultId: string | null = null
 
@@ -146,6 +152,8 @@ async function cleanupAwakeProcess(ctx: Context): Promise<boolean> {
     return false
   }
 
+  const lease = activeLeaseId
+  activeLeaseId = null
   const currentProcess = awakeProcess
   awakeRunId += 1
   awakeProcess = null
@@ -156,6 +164,7 @@ async function cleanupAwakeProcess(ctx: Context): Promise<boolean> {
     currentProcess.kill()
   }
 
+  if (lease) await api.ReleaseKeepAlive?.(ctx, { LeaseID: lease })
   await safeLog(ctx, "Info", "Stopped awake session")
   return true
 }
@@ -166,13 +175,20 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
 
   await cleanupAwakeProcess(ctx)
 
-  const child = spawn(plan.command, plan.args, {
-    stdio: "ignore",
-    windowsHide: true
-  })
+  const runId = ++awakeRunId
+  const lease = await api.AcquireKeepAlive?.(ctx, { Key: "awake-" + runId, Reason: "Keep this computer awake" })
+  let child: ReturnType<typeof spawn>
+  try {
+    child = spawn(plan.command, plan.args, {
+      stdio: "ignore",
+      windowsHide: true
+    })
+  } catch (error) {
+    if (lease?.Success) await api.ReleaseKeepAlive?.(ctx, { LeaseID: lease.LeaseID })
+    throw error
+  }
 
-  const runId = awakeRunId + 1
-  awakeRunId = runId
+  activeLeaseId = lease?.Success ? lease.LeaseID : null
   awakeProcess = child
 
   const startedAt = Date.now()
@@ -189,7 +205,9 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
     }
     awakeProcess = null
     awakeSession = null
+    activeLeaseId = null
     stopCountdownTimer()
+    if (lease?.Success) await api.ReleaseKeepAlive?.(ctx, { LeaseID: lease.LeaseID })
     await safeLog(ctx, "Error", `Failed to start awake session: ${error.message}`)
   })
 
@@ -199,7 +217,9 @@ async function startAwakeSession(ctx: Context, request: AwakeRequest): Promise<A
     }
     awakeProcess = null
     awakeSession = null
+    activeLeaseId = null
     stopCountdownTimer()
+    if (lease?.Success) await api.ReleaseKeepAlive?.(ctx, { LeaseID: lease.LeaseID })
     await safeLog(ctx, "Info", `Awake session exited with code=${String(code)} signal=${String(signal)}`)
     if (statusContext !== null && currentStatusResultId !== null) {
       await updateResult(statusContext, currentStatusResultId)
@@ -510,6 +530,33 @@ export const plugin: Plugin = {
       await cleanupAwakeProcess(unloadCtx)
     })
     await safeLog(ctx, "Info", "Awake plugin initialized")
+  },
+
+  async getWidgetSnapshots(ctx, { Instances }) {
+    const session = awakeSession
+    const available = session !== null || resolveBackend(detectPlatform()).available
+    const status = session
+      ? { Title: "i18n:title_active", Description: await formatSessionSummary(ctx, session) }
+      : available
+        ? { Title: "i18n:title_idle", Description: "i18n:subtitle_idle" }
+        : { Title: "i18n:status_unavailable_short", Description: await backendUnavailableMessage(ctx) }
+    const actions = session ? [{ Id: "stop/" + session.startedAt, Title: "i18n:action_stop" }] : available ? [{ Id: "start", Title: "i18n:action_start_indefinitely" }] : []
+    return { Snapshots: Instances.filter(r => r.WidgetId === "awake-status").map(r => ({ InstanceId: r.InstanceId, Status: status, Actions: actions })) }
+  },
+
+  async runWidgetAction(ctx, { WidgetId, ActionId }) {
+    if (WidgetId !== "awake-status" || widgetActionPending) return { Success: false }
+    widgetActionPending = true
+    try {
+      if (ActionId === "start" && awakeSession === null) {
+        await startAwakeSession(ctx, { durationMs: null })
+        return { Success: true }
+      }
+      if (awakeSession && ActionId === "stop/" + awakeSession.startedAt) return { Success: await cleanupAwakeProcess(ctx) }
+      return { Success: false }
+    } finally {
+      widgetActionPending = false
+    }
   },
 
   query: async (ctx: Context, query: Query): Promise<Result[]> => {
