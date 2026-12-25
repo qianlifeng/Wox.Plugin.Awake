@@ -1,3 +1,4 @@
+import { actionIcons } from "./actionIcons"
 import { ChildProcess, execFile, spawn } from "child_process"
 import { randomUUID } from "crypto"
 import { ActionContext, Context, Plugin, PluginInitParams, PublicAPI, Query, RestoreQueryResultRequest, Result, ResultAction } from "@wox-launcher/wox-plugin"
@@ -238,6 +239,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
     if (awakeSession === null) {
       actions.push({
         Name: await t(ctx, "action_start"),
+        Icon: actionIcons.clock,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
@@ -252,6 +254,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
       })
       actions.push({
         Name: await t(ctx, "action_start_indefinitely"),
+        Icon: actionIcons.infinity,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStart(
@@ -266,6 +269,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
     } else {
       actions.push({
         Name: await t(ctx, "action_stop"),
+        Icon: actionIcons.stop,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
@@ -274,6 +278,7 @@ async function buildStatusResult(ctx: Context, backend = resolveBackend(detectPl
       })
       actions.push({
         Name: await t(ctx, "action_restart"),
+        Icon: actionIcons.update,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
           await runStart(
@@ -364,6 +369,7 @@ async function buildScreenOffResult(ctx: Context): Promise<Result> {
     Actions: [
       {
         Name: await t(ctx, "action_screen_off"),
+        Icon: actionIcons.screenOff,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context) => {
@@ -401,6 +407,7 @@ async function buildStopResult(ctx: Context, resultId: string): Promise<Result> 
     Actions: [
       {
         Name: await t(ctx, "action_stop"),
+        Icon: actionIcons.stop,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
@@ -425,6 +432,7 @@ async function buildToggleResult(ctx: Context, resultId: string): Promise<Result
     Actions: [
       {
         Name: await t(ctx, "action_toggle"),
+        Icon: actionIcons.toggle,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
@@ -460,6 +468,7 @@ async function buildStartResult(ctx: Context, resultId: string, durationMs: numb
     Actions: [
       {
         Name: await t(ctx, "action_start"),
+        Icon: actionIcons.clock,
         IsDefault: true,
         PreventHideAfterAction: true,
         Action: async (innerCtx: Context, actionContext: ActionContext) => {
